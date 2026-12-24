@@ -48,7 +48,8 @@ On the integration's page press the gear next to the device, and choose an alarm
 A camera with two-way audio gets a media player that plays media, text-to-speech and web radio. Good to know:
 
 - sound is telephone quality (G.711, 8 kHz), which is what these cameras take
-- the first time something is played, the two-way audio codec of the camera is changed to G.711ulaw if it was not G.711
+- when something is played, the two-way audio codec of the camera is changed to G.711ulaw if it was not G.711
+- some cameras go on reporting their old codec after the change. The first sound after a restart then starts about a second later: the integration listens to the camera first, to be sure that it does not get noise
 - the volume starts at 50%, is applied from the next sound on, and is remembered over a restart
 - add the camera itself, not only its NVR: an NVR does not pass sound on to its cameras
 

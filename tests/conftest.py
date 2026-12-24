@@ -1,5 +1,6 @@
 """Fixtures for testing."""
 
+import asyncio
 import json
 import httpx
 import pytest
@@ -194,17 +195,20 @@ class Speaker:
     def __init__(self) -> None:
         """Initialize."""
         url = f"{TEST_HOST}/ISAPI/System/TwoWayAudio/channels"
-        self.codec = "G.722.1"
+        self.codec = self.reported = "G.722.1"
         self.takes_codec = True
+        self.reports_codec = True
+        self.delay = 0
         respx.get(url).mock(side_effect=lambda _: self.answer("<TwoWayAudioChannelList>{}</TwoWayAudioChannelList>"))
         respx.get(f"{url}/1").mock(side_effect=lambda _: self.answer("{}"))
         respx.put(f"{url}/1").mock(side_effect=self.write)
         self.open = respx.put(f"{url}/1/open").respond(text="<ResponseStatus/>")
         self.close = respx.put(f"{url}/1/close").respond(text="<ResponseStatus/>")
+        self.listen = respx.get(f"{url}/1/audioData").mock(side_effect=lambda _: httpx.Response(200, content=self.sound()))
 
     def answer(self, page: str) -> httpx.Response:
         """Describe the channel."""
-        codec = f"<audioCompressionType>{self.codec}</audioCompressionType>"
+        codec = f"<audioCompressionType>{self.reported}</audioCompressionType>"
         channel = f"<TwoWayAudioChannel><id>1</id><enabled>false</enabled>{codec}</TwoWayAudioChannel>"
         return httpx.Response(200, text=page.format(channel))
 
@@ -212,7 +216,20 @@ class Speaker:
         """Take another codec."""
         if self.takes_codec:
             self.codec = xmltodict.parse(request.content)["TwoWayAudioChannel"]["audioCompressionType"]
+            if self.reports_codec:
+                self.reported = self.codec
         return httpx.Response(200, text="<ResponseStatus/>")
+
+    async def sound(self):
+        """Send what the microphone hears, for ever: a block every 40 ms, late ones together."""
+        now = asyncio.get_running_loop().time
+        start, sent = now(), 0
+        while True:
+            await asyncio.sleep(self.delay or 0.04)
+            self.delay = 0
+            blocks = int((now() - start) / 0.04)
+            yield bytes((blocks - sent) * (320 if self.codec.startswith("G.711") else 80))
+            sent = blocks
 
 
 @pytest.fixture

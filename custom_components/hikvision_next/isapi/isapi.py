@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import suppress
 import datetime
 from http import HTTPStatus
@@ -51,6 +52,11 @@ Node = dict[str, Any]
 # Read at setup only. Without them a device that is still starting would stay without cameras or events.
 REQUIRED_AT_SETUP = ("Event/triggers", "Streaming/channels")
 
+# G.711 is 8000 bytes a second and these codecs at most 5000, so they can be told apart by listening
+SLOWER_CODECS = ("G.722.1", "G.726")
+G711_SPEED = range(6500, 11000)  # a camera may send the first 0.2 s at once
+LISTEN_TIME = 3
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -86,6 +92,7 @@ class ISAPIClient:
         self.storage: list[StorageInfo] = []
         self.protocols = ProtocolsInfo()
         self.audio_channels: list[str] = []
+        self._misreported_codecs: set[str] = set()
         self.pending_initialization = False
 
     async def get_device_info(self):
@@ -552,18 +559,53 @@ class ISAPIClient:
         url = f"System/TwoWayAudio/channels/{channel_id}"
         data = await self.request(GET, url)
         channel = data["TwoWayAudioChannel"]
-        codec = channel.get("audioCompressionType")
-        if codec not in SILENCE:
-            _LOGGER.info("Changing two-way audio of %s from %s to G.711ulaw", self.host, codec)
-            codec = channel["audioCompressionType"] = "G.711ulaw"
-            # These belong to the previous codec
-            channel.pop("audioBitRate", None)
-            channel.pop("audioSamplingRate", None)
-            await self.request(PUT, url, present="xml", data=xmltodict.unparse(data))
-            # Audio in another codec than the device expects is loud noise
-            if deep_get(await self.request(GET, url), "TwoWayAudioChannel.audioCompressionType") != codec:
-                raise AudioStreamError("The device did not take the G.711 codec")
+        before = channel.get("audioCompressionType")
+        if before in SILENCE:
+            return before
+
+        _LOGGER.info("Changing two-way audio of %s from %s to G.711ulaw", self.host, before)
+        codec = channel["audioCompressionType"] = "G.711ulaw"
+        # These belong to the previous codec
+        channel.pop("audioBitRate", None)
+        channel.pop("audioSamplingRate", None)
+        await self.request(PUT, url, present="xml", data=xmltodict.unparse(data))
+        if (
+            channel_id in self._misreported_codecs
+            or deep_get(await self.request(GET, url), "TwoWayAudioChannel.audioCompressionType") == codec
+        ):
+            return codec
+        # Some cameras take the codec but always report the same one. Audio in another
+        # codec than the device expects is loud noise, so go by what the channel sends.
+        if before not in SLOWER_CODECS or not await self._sends_g711(channel_id):
+            raise AudioStreamError("The device did not take the G.711 codec")
+        self._misreported_codecs.add(channel_id)
         return codec
+
+    async def _sends_g711(self, channel_id: str) -> bool:
+        """Listen to the channel, and tell by its speed whether it is G.711 rather than one of SLOWER_CODECS."""
+        url = self.get_isapi_url(f"System/TwoWayAudio/channels/{channel_id}/audioData")
+        now = asyncio.get_running_loop().time
+        heard = 0
+        try:
+            await self.open_audio_channel(channel_id)
+            # Counted from the request on: what is held up on the way can then only make it look slower
+            start = now()
+            async with (
+                asyncio.timeout(LISTEN_TIME),
+                self._session.stream(GET, url, auth=self._auth_method, timeout=self.timeout) as response,
+            ):
+                response.raise_for_status()
+                async for data in response.aiter_bytes():
+                    heard += len(data)
+                    if (elapsed := now() - start) >= 1 and int(heard / elapsed) in G711_SPEED:
+                        return True
+        except TimeoutError:
+            pass
+        finally:
+            # It is closed again before a sound, so a failure here matters to nobody
+            with suppress(httpx.HTTPError, ISAPIForbiddenError, ISAPIUnauthorizedError):
+                await self.close_audio_channel(channel_id)
+        return False
 
     async def open_audio_channel(self, channel_id: str) -> None:
         """Take the channel. One that was not closed properly refuses to open, so close it first."""

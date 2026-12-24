@@ -3,6 +3,7 @@
 import asyncio
 from unittest.mock import patch
 
+import httpx
 import pytest
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -148,7 +149,76 @@ async def test_codec_not_taken(hass: HomeAssistant, speaker, init_integration, s
     speaker.takes_codec = False
     with pytest.raises(HomeAssistantError, match="G.711"):
         await play(hass)
+    assert stream.sent == b""
+    assert speaker.listen.call_count == 1
+    assert speaker.open.call_count == 1  # to listen
+    assert speaker.close.call_count == 2  # before opening, and after listening
+
+
+@pytest.mark.parametrize("delay", [0, 1.4])
+async def test_codec_taken_but_not_reported(hass: HomeAssistant, speaker, init_integration, stream, delay) -> None:
+    """Test a camera that always reports the same codec, whatever it uses, also over a slow network."""
+    speaker.reports_codec = False
+    speaker.delay = delay
+    await play(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert speaker.reported == "G.722.1"
+    assert stream.sent == b"onetwo"
+
+    # A restart of the camera may bring the old codec back: set it each time, but listen only once
+    speaker.codec = "G.722.1"
+    await play(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert speaker.codec == "G.711ulaw"
+    assert speaker.listen.call_count == 1
+
+
+async def test_listening_leaves_the_channel_closed(hass: HomeAssistant, speaker, init_integration, stream) -> None:
+    """Test a sound that is cancelled just as the camera opens the channel to be listened to."""
+    speaker.reports_codec = False
+    opened = asyncio.Event()
+
+    async def slow_open(_):
+        opened.set()
+        await asyncio.sleep(60)
+
+    speaker.open.mock(side_effect=slow_open)
+    sound = asyncio.ensure_future(play(hass))
+    async with asyncio.timeout(5):
+        await opened.wait()
+    sound.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sound
+    assert speaker.close.call_count == 2
+
+
+async def test_failing_close_after_listening(hass: HomeAssistant, speaker, init_integration, stream) -> None:
+    """Test a camera that has let go of the channel by itself, and refuses to close it."""
+    speaker.reports_codec = False
+    speaker.close.mock(return_value=httpx.Response(403))
+    await play(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert stream.sent == b"onetwo"
+
+
+async def test_codec_that_cannot_be_told_by_listening(hass: HomeAssistant, speaker, init_integration, stream) -> None:
+    """Test a codec that may be as fast as G.711: it is not guessed."""
+    speaker.codec = speaker.reported = "MP2L2"
+    speaker.takes_codec = False
+    with pytest.raises(HomeAssistantError, match="G.711"):
+        await play(hass)
+    assert speaker.listen.call_count == 0
     assert speaker.open.call_count == 0
+
+
+async def test_listening_fails(hass: HomeAssistant, speaker, init_integration, stream) -> None:
+    """Test that a refusal is reported, not taken for sound, and the channel given back."""
+    speaker.reports_codec = False
+    speaker.listen.mock(return_value=httpx.Response(403, content=bytes(8000)))
+    with pytest.raises(HomeAssistantError, match="403"):
+        await play(hass)
+    assert stream.sent == b""
+    assert speaker.close.call_count == 2
 
 
 async def test_bad_media_does_not_take_the_speaker(hass, speaker, init_integration, stream) -> None:
