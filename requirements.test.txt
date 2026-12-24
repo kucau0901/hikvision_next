@@ -14,4 +14,5 @@ httpx
 respx
 aiohttp_cors
 ha-ffmpeg
+PyTurboJPEG
 mutagen
