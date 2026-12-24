@@ -69,6 +69,7 @@ class HikvisionDevice(ISAPIClient):
 
         self.events_info: list[EventInfo] = []
         self.root_device_id: str | None = None
+        self._forbidden: set[str] = set()
 
     async def init_coordinators(self):
         """Initialize coordinators."""
@@ -149,7 +150,8 @@ class HikvisionDevice(ISAPIClient):
 
             if EVENTS.get(event.id):
                 event.unique_id = unique_id
-                event.disabled = "center" not in event.notifications  # Disable if not set Notify Surveillance Center
+                # Disable if not set Notify Surveillance Center, which only the event sensors need
+                event.disabled = "center" not in event.notifications and not self.controls_only
                 events.append(event)
         return events
 
@@ -179,6 +181,10 @@ class HikvisionDevice(ISAPIClient):
             self.entry.async_start_reauth(self.hass)
             error = "Unauthorized access"
         elif isinstance(ex, ISAPIForbiddenError):
+            # Permissions do not change by asking again: say it once, not at every poll
+            if details in self._forbidden:
+                return
+            self._forbidden.add(details)
             error = "Forbidden access"
         elif isinstance(ex, (httpx.TimeoutException, httpx.ConnectTimeout)):
             error = "Timeout"

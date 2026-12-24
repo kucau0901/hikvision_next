@@ -80,14 +80,14 @@ async def test_play(hass: HomeAssistant, speaker, init_integration, stream) -> N
     stream.hold.clear()
     await play(hass)
     assert hass.states.get(PLAYER).state == "playing"
-    assert b"G.711ulaw" in speaker["codec"].calls.last.request.content
-    assert speaker["open"].call_count == 1
+    assert speaker.codec == "G.711ulaw"
+    assert speaker.open.call_count == 1
 
     stream.hold.set()
     await hass.async_block_till_done(wait_background_tasks=True)
     assert stream.sent == b"onetwo"
     assert stream.closed
-    assert speaker["close"].call_count == 2  # before opening, and at the end
+    assert speaker.close.call_count == 2  # before opening, and at the end
     assert hass.states.get(PLAYER).state == "idle"
 
 
@@ -100,11 +100,63 @@ async def test_stop(hass: HomeAssistant, speaker, init_integration, stream) -> N
     assert hass.states.get(PLAYER).state == "idle"
 
 
+async def test_stop_while_a_sound_is_ending(hass: HomeAssistant, speaker, init_integration, stream) -> None:
+    """Test that the end is let finish: the channel closed, and the player idle."""
+    closing, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow_close():
+        closing.set()
+        await answer.wait()
+        stream.closed = True
+
+    stream.close = slow_close
+    await play(hass)
+    await closing.wait()
+    stop = hass.async_create_task(call(hass, "media_stop"))
+    await asyncio.sleep(0)
+    answer.set()
+    await stop
+    assert stream.closed
+    assert speaker.close.call_count == 2
+    assert hass.states.get(PLAYER).state == "idle"
+
+
+async def test_next_sound_waits_for_the_last(hass: HomeAssistant, speaker, init_integration, stream) -> None:
+    """Test a play that is cancelled while it waits, as an automation in restart mode does."""
+    closing, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow_close():
+        closing.set()
+        await answer.wait()
+
+    stream.close = slow_close
+    await play(hass)
+    await closing.wait()
+    first = asyncio.ensure_future(play(hass))
+    await asyncio.sleep(0.05)
+    first.cancel()
+    second = asyncio.ensure_future(play(hass))
+    await asyncio.sleep(0.05)
+    assert speaker.open.call_count == 1  # the last one still has the channel
+    answer.set()
+    await second
+    assert speaker.open.call_count == 2
+
+
+async def test_codec_not_taken(hass: HomeAssistant, speaker, init_integration, stream) -> None:
+    """Test that nothing is sent to a device that would play it as noise."""
+    speaker.takes_codec = False
+    with pytest.raises(HomeAssistantError, match="G.711"):
+        await play(hass)
+    assert speaker.open.call_count == 0
+
+
 async def test_bad_media_does_not_take_the_speaker(hass, speaker, init_integration, stream) -> None:
     """Test that a failure is reported to who asked."""
     with pytest.raises(HomeAssistantError, match="no sound"):
         await play(hass, "http://1.0.0.9/broken.mp3")
-    assert speaker["open"].call_count == 0
+    assert speaker.open.call_count == 0
+    assert speaker.close.call_count == 0  # someone else may be talking
     assert hass.states.get(PLAYER).state == "idle"
 
 

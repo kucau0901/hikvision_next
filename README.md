@@ -41,7 +41,7 @@ If a camera is already there through Frigate or another integration, tick `Only 
 
 ### Detection that follows an alarm
 
-On the integration's page press the gear next to the device, and choose an alarm (Alarmo or any other `alarm_control_panel`), the modes in which detection is on, and the detections to switch. In every other mode they are turned off. While the alarm is counting down or has been triggered nothing changes. If the camera cannot be reached, it is tried again every two minutes.
+On the integration's page press the gear next to the device, and choose an alarm (Alarmo or any other `alarm_control_panel`), the modes in which detection is on, and the detections to switch. In every other mode they are turned off. While the alarm is counting down or has been triggered nothing changes. If the camera cannot be reached, it is tried again every two minutes. A detection you unlink stays as it is at that moment.
 
 ### Speaker
 

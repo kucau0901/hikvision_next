@@ -12,6 +12,7 @@ from aiohttp import web
 from requests_toolbelt.multipart import MultipartDecoder
 
 from homeassistant.components.http import HomeAssistantView
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONTENT_TYPE_TEXT_PLAIN, STATE_ON, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_registry import async_get
@@ -73,7 +74,7 @@ class EventNotificationsView(HomeAssistantView):
         else:
             # Search device by mac_address
             for item in integration_entries:
-                if item.disabled_by:
+                if item.state is not ConfigEntryState.LOADED or item.runtime_data.controls_only:
                     continue
 
                 item_mac_address = item.runtime_data.device_info.mac_address
@@ -86,7 +87,7 @@ class EventNotificationsView(HomeAssistantView):
             # Search device by ip_address
             if not entry:
                 for item in integration_entries:
-                    if item.disabled_by:
+                    if item.state is not ConfigEntryState.LOADED or item.runtime_data.controls_only:
                         continue
 
                     url = item.runtime_data.host

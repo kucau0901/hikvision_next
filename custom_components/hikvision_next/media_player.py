@@ -76,6 +76,7 @@ class HikvisionSpeaker(MediaPlayerEntity, RestoreEntity):
         self._attr_device_info = device.hass_device_info()
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
+        self._releasing = False
 
     async def async_added_to_hass(self) -> None:
         """Restore the volume, so a restart does not make the speaker loud."""
@@ -122,17 +123,19 @@ class HikvisionSpeaker(MediaPlayerEntity, RestoreEntity):
             stream = self._device.get_audio_stream(
                 self._channel_id, get_default_context() if verify_ssl else get_default_no_verify_context()
             )
+            opened = False
             try:
                 # The media first: a bad file must not take the speaker.
                 async with asyncio.timeout(START_TIMEOUT):
                     first = await anext(audio)
+                opened = True
                 await self._device.open_audio_channel(self._channel_id)
                 await stream.connect()
             except PLAY_ERRORS as ex:
-                await self._release(audio, stream)
+                await self._release(audio, stream, opened)
                 raise HomeAssistantError(f"Cannot play: {ex or type(ex).__name__}") from ex
             except BaseException:
-                await self._release(audio, stream)
+                await self._release(audio, stream, opened)
                 raise
 
             self._attr_state = MediaPlayerState.PLAYING
@@ -155,9 +158,12 @@ class HikvisionSpeaker(MediaPlayerEntity, RestoreEntity):
 
     async def _transcode(self, source: str, codec: str) -> AsyncGenerator[bytes]:
         """Turn any media into the audio the device takes."""
+        # A radio that goes silent without hanging up would hold the speaker for ever
+        timeout = ("-rw_timeout", str(START_TIMEOUT * 1_000_000)) if source.startswith(("http://", "https://")) else ()
         process = await asyncio.create_subprocess_exec(
             get_ffmpeg_manager(self.hass).binary,
             *("-nostdin", "-hide_banner", "-loglevel", "error"),
+            *timeout,
             *("-i", source, "-vn", "-af", f"volume={self.volume_level:.2f}"),
             *("-ac", "1", "-ar", str(SAMPLE_RATE), "-f", FFMPEG_FORMATS[codec], "pipe:1"),
             stdin=asyncio.subprocess.DEVNULL,
@@ -194,21 +200,27 @@ class HikvisionSpeaker(MediaPlayerEntity, RestoreEntity):
         except AudioStreamError as ex:
             _LOGGER.warning("%s stopped: %s", self.entity_id, ex)
         finally:
-            await self._release(audio, stream)
-            self._attr_state = MediaPlayerState.IDLE
-            self.async_write_ha_state()
+            self._releasing = True
+            try:
+                await self._release(audio, stream)
+            finally:
+                self._releasing = False
+                self._attr_state = MediaPlayerState.IDLE
+                self.async_write_ha_state()
 
     async def _stop(self) -> None:
         """End the sound that is playing, and wait until the speaker is free."""
-        task, self._task = self._task, None
-        if task and not task.done():
-            task.cancel()
-            await asyncio.wait([task])
+        if self._task and not self._task.done():
+            if not self._releasing:  # it is ending by itself, and must be let finish
+                self._task.cancel()
+            await asyncio.wait([self._task])
+        self._task = None
 
-    async def _release(self, audio: AsyncGenerator[bytes], stream: AudioStream) -> None:
-        """Give back ffmpeg, the connection and the audio channel."""
+    async def _release(self, audio: AsyncGenerator[bytes], stream: AudioStream, opened: bool = True) -> None:
+        """Give back ffmpeg, the connection and, if it was taken, the audio channel."""
         with suppress(RuntimeError):
             await audio.aclose()
         await stream.close()
-        with suppress(*PLAY_ERRORS):
-            await self._device.close_audio_channel(self._channel_id)
+        if opened:
+            with suppress(*PLAY_ERRORS):
+                await self._device.close_audio_channel(self._channel_id)

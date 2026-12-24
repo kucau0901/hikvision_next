@@ -32,8 +32,9 @@ async def async_setup_entry(
 
     entities = []
     if coordinator:
-        for key in NOTIFICATION_HOST_KEYS:
-            entities.append(AlarmServerSensor(coordinator, key))
+        if device.capabilities.support_alarm_server:
+            for key in NOTIFICATION_HOST_KEYS:
+                entities.append(AlarmServerSensor(coordinator, key))
 
         for item in list(device.storage):
             entities.append(StorageSensor(coordinator, item))

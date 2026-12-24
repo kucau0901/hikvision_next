@@ -146,8 +146,11 @@ class HikvisionOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Link detections to an alarm."""
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            if user_input[CONF_ALARM_DETECTIONS] or CONF_ALARM_ENTITY not in user_input:
+                return self.async_create_entry(data=user_input)
+            errors[CONF_ALARM_DETECTIONS] = "no_detections"
 
         if self.config_entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="not_loaded")
@@ -157,7 +160,7 @@ class HikvisionOptionsFlow(OptionsFlowWithReload):
         labels = []
         for unique_id, (camera_id, event) in detections.items():
             label = EVENTS[event.id]["label"]
-            if device.device_info.is_nvr:
+            if len(device.cameras) > 1:
                 label = f"{device.get_camera_by_id(camera_id).name}: {label}"
             labels.append(SelectOptionDict(value=unique_id, label=label))
 
@@ -167,7 +170,10 @@ class HikvisionOptionsFlow(OptionsFlowWithReload):
             CONF_ALARM_MODES: ALARM_MODES[:2],
             CONF_ALARM_DETECTIONS: [unique_id for unique_id in detections if enabled.get(f"switch.{unique_id}")],
             **self.config_entry.options,
+            **(user_input or {}),
         }
+        # One the device no longer has cannot be unticked, and would refuse every submit
+        suggested[CONF_ALARM_DETECTIONS] = [i for i in suggested[CONF_ALARM_DETECTIONS] if i in detections]
         schema = vol.Schema(
             {
                 vol.Optional(CONF_ALARM_ENTITY): EntitySelector(EntitySelectorConfig(domain="alarm_control_panel")),
@@ -184,4 +190,5 @@ class HikvisionOptionsFlow(OptionsFlowWithReload):
                 ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=self.add_suggested_values_to_schema(schema, suggested))
+        schema = self.add_suggested_values_to_schema(schema, suggested)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

@@ -16,7 +16,7 @@ import httpx
 from httpx import HTTPStatusError
 import xmltodict
 
-from .audio_stream import SILENCE, AudioStream
+from .audio_stream import SILENCE, AudioStream, AudioStreamError
 from .const import (
     CONNECTION_TYPE_DIRECT,
     CONNECTION_TYPE_PROXIED,
@@ -47,6 +47,9 @@ from .models import (
 from .utils import bool_to_str, deep_get, parse_isapi_response, str_to_bool
 
 Node = dict[str, Any]
+
+# Read at setup only. Without them a device that is still starting would stay without cameras or events.
+REQUIRED_AT_SETUP = ("Event/triggers", "Streaming/channels")
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -557,6 +560,9 @@ class ISAPIClient:
             channel.pop("audioBitRate", None)
             channel.pop("audioSamplingRate", None)
             await self.request(PUT, url, present="xml", data=xmltodict.unparse(data))
+            # Audio in another codec than the device expects is loud noise
+            if deep_get(await self.request(GET, url), "TwoWayAudioChannel.audioCompressionType") != codec:
+                raise AudioStreamError("The device did not take the G.711 codec")
         return codec
 
     async def open_audio_channel(self, channel_id: str) -> None:
@@ -837,7 +843,8 @@ class ISAPIClient:
                 raise ISAPIUnauthorizedError(ex) from ex
             if ex.response.status_code == HTTPStatus.FORBIDDEN and not self.pending_initialization:
                 raise ISAPIForbiddenError(ex) from ex
-            if self.pending_initialization:
+            device_failed = ex.response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
+            if self.pending_initialization and not (device_failed and url in REQUIRED_AT_SETUP):
                 # supress http errors during initialization
                 return {}
             raise
@@ -891,4 +898,3 @@ class ISAPIForbiddenError(Exception):
         """Initialize exception."""
         self.message = f"Forbidden request {ex.request.url}, check user permissions."
         self.response = ex.response
-        _LOGGER.warning(self.message)

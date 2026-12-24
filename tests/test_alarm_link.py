@@ -1,10 +1,14 @@
 """Tests for detection that follows an alarm."""
 
+import logging
+
 import httpx
 import pytest
 import respx
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.hikvision_next.alarm_link import detection_wanted
 from custom_components.hikvision_next.const import EVENTS_COORDINATOR
@@ -13,6 +17,7 @@ from tests.conftest import TEST_CONFIG_CONTROLS_ONLY, TEST_HOST
 CAMERA = "DS-2CD2T86G2-ISU"
 ALARM = "alarm_control_panel.house"
 INTRUSION = "ds_2cd2t86g2_isu_sl00000000aawrae0000000_1_fielddetection"
+MOTION = "ds_2cd2t86g2_isu_sl00000000aawrae0000000_1_motiondetection"
 MODES = ["armed_away", "armed_night"]
 URL = f"{TEST_HOST}/ISAPI/Smart/FieldDetection/1"
 
@@ -29,6 +34,7 @@ class Detection:
         """Initialize."""
         self.enabled = True
         self.offline = False
+        self.obeys = True
         self.writes = 0
         respx.get(URL).mock(side_effect=self.read)
         respx.put(URL).mock(side_effect=self.write)
@@ -42,16 +48,17 @@ class Detection:
 
     def write(self, request):
         """Take a new state."""
-        self.enabled = b"<enabled>true</enabled>" in request.content
+        if self.obeys:
+            self.enabled = b"<enabled>true</enabled>" in request.content
         self.writes += 1
         return httpx.Response(200, text="<ResponseStatus/>")
 
 
-async def link(hass: HomeAssistant, entry, alarm_state: str, modes=MODES) -> Detection:
+async def link(hass: HomeAssistant, entry, alarm_state: str, modes=MODES, detections=(INTRUSION,)) -> Detection:
     """Link the intrusion detection to an alarm."""
     detection = Detection()
     hass.states.async_set(ALARM, alarm_state)
-    options = {"alarm_entity": ALARM, "alarm_modes": modes, "alarm_detections": [INTRUSION]}
+    options = {"alarm_entity": ALARM, "alarm_modes": modes, "alarm_detections": list(detections)}
     hass.config_entries.async_update_entry(entry, options=options)
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -61,6 +68,12 @@ async def link(hass: HomeAssistant, entry, alarm_state: str, modes=MODES) -> Det
 async def set_alarm(hass: HomeAssistant, state: str) -> None:
     """Change the alarm."""
     hass.states.async_set(ALARM, state)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def poll(hass: HomeAssistant, entry) -> None:
+    """Ask the camera for its state, as happens every two minutes."""
+    await entry.runtime_data.coordinators[EVENTS_COORDINATOR].async_refresh()
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
@@ -100,10 +113,72 @@ async def test_camera_offline(hass: HomeAssistant, init_integration, mock_config
     await set_alarm(hass, "armed_away")
     assert detection.enabled is False
 
+    await set_alarm(hass, "triggered")  # which must not make it forget
     detection.offline = False
-    await mock_config_entry.runtime_data.coordinators[EVENTS_COORDINATOR].async_refresh()
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await poll(hass, mock_config_entry)
     assert detection.enabled is True
+
+
+async def test_camera_does_not_obey(hass: HomeAssistant, init_integration, mock_config_entry, caplog) -> None:
+    """Test a camera that says yes and does nothing: it is tried again, and said once."""
+    detection = await link(hass, mock_config_entry, "disarmed")
+    detection.obeys = False
+    await set_alarm(hass, "armed_away")
+    await poll(hass, mock_config_entry)
+    assert detection.enabled is False
+    messages = [r for r in caplog.records if "Cannot turn on" in r.message and r.levelno == logging.WARNING]
+    assert len(messages) == 1
+
+    detection.obeys = True
+    await poll(hass, mock_config_entry)
+    assert detection.enabled is True
+
+
+async def test_missing_detection_is_said(hass: HomeAssistant, init_integration, mock_config_entry, caplog) -> None:
+    """Test that a detection the camera no longer has does not go unnoticed, and does not stop the others."""
+    detection = await link(hass, mock_config_entry, "armed_night", detections=("gone", INTRUSION))
+    assert detection.enabled is True
+    assert "Cannot turn on gone" in caplog.text
+
+    # what worked can still be switched by hand
+    detection.enabled = False
+    await poll(hass, mock_config_entry)
+    assert detection.enabled is False
+
+
+async def test_camera_still_starting(hass: HomeAssistant, init_integration, mock_config_entry) -> None:
+    """Test that Home Assistant tries again instead of going on without detections."""
+    for endpoint in ("Event/triggers", "Streaming/channels"):
+        url = f"{TEST_HOST}/ISAPI/{endpoint}"
+        before = respx.get(url).return_value
+        respx.get(url).respond(status_code=503)
+        await hass.config_entries.async_reload(mock_config_entry.entry_id)
+        assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY, endpoint
+        respx.get(url).return_value = before
+
+
+async def test_alarm_renamed(hass: HomeAssistant, init_integration, mock_config_entry) -> None:
+    """Test that the link follows the alarm to its new name."""
+    registry = er.async_get(hass)
+    registry.async_get_or_create("alarm_control_panel", "test", "1", suggested_object_id="house")
+    detection = await link(hass, mock_config_entry, "disarmed")
+
+    registry.async_update_entity(ALARM, new_entity_id="alarm_control_panel.home")
+    hass.states.async_remove(ALARM)
+    hass.states.async_set("alarm_control_panel.home", "disarmed")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    hass.states.async_set("alarm_control_panel.home", "armed_away")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_config_entry.options["alarm_entity"] == "alarm_control_panel.home"
+    assert detection.enabled is True
+
+
+async def test_missing_alarm_is_said(hass: HomeAssistant, init_integration, mock_config_entry, caplog) -> None:
+    """Test an alarm that does not exist."""
+    options = {"alarm_entity": "alarm_control_panel.gone", "alarm_modes": MODES, "alarm_detections": [INTRUSION]}
+    hass.config_entries.async_update_entry(mock_config_entry, options=options)
+    assert await hass.config_entries.async_reload(mock_config_entry.entry_id)
+    assert "alarm_control_panel.gone does not exist" in caplog.text
 
 
 async def test_switch_by_hand_stays(hass: HomeAssistant, init_integration, mock_config_entry) -> None:
@@ -111,8 +186,7 @@ async def test_switch_by_hand_stays(hass: HomeAssistant, init_integration, mock_
     detection = await link(hass, mock_config_entry, "disarmed")
     writes = detection.writes
     detection.enabled = True
-    await mock_config_entry.runtime_data.coordinators[EVENTS_COORDINATOR].async_refresh()
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await poll(hass, mock_config_entry)
     assert detection.enabled is True
     assert detection.writes == writes
 
@@ -123,7 +197,7 @@ async def test_options_form(hass: HomeAssistant, init_integration, mock_config_e
     assert result["type"] is FlowResultType.FORM
     suggested = {str(key): (key.description or {}).get("suggested_value") for key in result["data_schema"].schema}
     assert suggested["alarm_modes"] == MODES
-    assert suggested["alarm_detections"] == [INTRUSION]
+    assert suggested["alarm_detections"] == [MOTION, INTRUSION]
 
     detection = Detection()
     hass.states.async_set(ALARM, "disarmed")
@@ -133,6 +207,22 @@ async def test_options_form(hass: HomeAssistant, init_integration, mock_config_e
     await hass.async_block_till_done(wait_background_tasks=True)
     assert mock_config_entry.options == options
     assert detection.enabled is False
+
+
+async def test_options_form_guards(hass: HomeAssistant, init_integration, mock_config_entry) -> None:
+    """Test a link that would do nothing, and a stored detection the camera no longer has."""
+    await link(hass, mock_config_entry, "disarmed", detections=("gone", INTRUSION))
+    result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    suggested = {str(key): (key.description or {}).get("suggested_value") for key in result["data_schema"].schema}
+    assert suggested["alarm_detections"] == [INTRUSION]
+
+    empty = {"alarm_entity": ALARM, "alarm_modes": MODES, "alarm_detections": []}
+    result = await hass.config_entries.options.async_configure(result["flow_id"], user_input=empty)
+    assert result["errors"] == {"alarm_detections": "no_detections"}
+
+    unlinked = {"alarm_modes": MODES, "alarm_detections": []}
+    result = await hass.config_entries.options.async_configure(result["flow_id"], user_input=unlinked)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
 
 
 async def test_unknown_states_change_nothing(init_integration, mock_config_entry) -> None:

@@ -3,7 +3,8 @@
     "abort": {
       "already_configured": "Device is already configured",
       "reauth_successful": "Re-authentication was successful",
-      "reconfigure_successful": "Re-configuration was successful"
+      "reconfigure_successful": "Re-configuration was successful",
+      "unique_id_mismatch": "This address belongs to another device"
     },
     "step": {
       "user": {
@@ -44,9 +45,13 @@
           "alarm_detections": "Detections to switch"
         },
         "data_description": {
-          "alarm_entity": "Leave empty to switch detection by hand only."
+          "alarm_entity": "Leave empty to switch detection by hand only.",
+          "alarm_detections": "A detection that is no longer linked stays as it is at that moment. If the alarm had turned it off, turn it on by hand."
         }
       }
+    },
+    "error": {
+      "no_detections": "Choose at least one detection, or leave the alarm empty"
     }
   },
   "selector": {

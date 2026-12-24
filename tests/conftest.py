@@ -1,6 +1,7 @@
 """Fixtures for testing."""
 
 import json
+import httpx
 import pytest
 import respx
 import xmltodict
@@ -187,15 +188,34 @@ async def init_multi_device_integration(respx_mock, request, mock_isapi, hass: H
     return config_entries
 
 
+class Speaker:
+    """The two-way audio channel of a device, which remembers its codec."""
+
+    def __init__(self) -> None:
+        """Initialize."""
+        url = f"{TEST_HOST}/ISAPI/System/TwoWayAudio/channels"
+        self.codec = "G.722.1"
+        self.takes_codec = True
+        respx.get(url).mock(side_effect=lambda _: self.answer("<TwoWayAudioChannelList>{}</TwoWayAudioChannelList>"))
+        respx.get(f"{url}/1").mock(side_effect=lambda _: self.answer("{}"))
+        respx.put(f"{url}/1").mock(side_effect=self.write)
+        self.open = respx.put(f"{url}/1/open").respond(text="<ResponseStatus/>")
+        self.close = respx.put(f"{url}/1/close").respond(text="<ResponseStatus/>")
+
+    def answer(self, page: str) -> httpx.Response:
+        """Describe the channel."""
+        codec = f"<audioCompressionType>{self.codec}</audioCompressionType>"
+        channel = f"<TwoWayAudioChannel><id>1</id><enabled>false</enabled>{codec}</TwoWayAudioChannel>"
+        return httpx.Response(200, text=page.format(channel))
+
+    def write(self, request: httpx.Request) -> httpx.Response:
+        """Take another codec."""
+        if self.takes_codec:
+            self.codec = xmltodict.parse(request.content)["TwoWayAudioChannel"]["audioCompressionType"]
+        return httpx.Response(200, text="<ResponseStatus/>")
+
+
 @pytest.fixture
-def speaker(respx_mock):
+def speaker(respx_mock) -> Speaker:
     """Give the device a speaker. Has to come before init_integration."""
-    url = f"{TEST_HOST}/ISAPI/System/TwoWayAudio/channels"
-    channel = "<TwoWayAudioChannel><id>1</id><enabled>false</enabled><audioCompressionType>G.722.1</audioCompressionType></TwoWayAudioChannel>"
-    respx.get(url).respond(text=f"<TwoWayAudioChannelList>{channel}</TwoWayAudioChannelList>")
-    respx.get(f"{url}/1").respond(text=channel)
-    return {
-        "codec": respx.put(f"{url}/1").respond(text="<ResponseStatus/>"),
-        "open": respx.put(f"{url}/1/open").respond(text="<ResponseStatus/>"),
-        "close": respx.put(f"{url}/1/close").respond(text="<ResponseStatus/>"),
-    }
+    return Speaker()

@@ -39,6 +39,8 @@ PLATFORMS = [
 # For a camera that Frigate or another integration already brings to Home Assistant
 CONTROL_PLATFORMS = [Platform.MEDIA_PLAYER, Platform.SWITCH]
 
+EVENTS_VIEW = f"{DOMAIN}_events_view"
+
 type HikvisionConfigEntry = ConfigEntry[HikvisionDevice]
 
 
@@ -78,9 +80,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
 
     device.pending_initialization = False
 
-    # Only initialise view once if multiple instances of integration
-    if get_first_instance_unique_id(hass) == entry.unique_id:
+    # All devices send their events to one address: open it once, with the first that has event sensors
+    if not device.controls_only and not hass.data.get(EVENTS_VIEW):
         hass.http.register_view(EventNotificationsView(hass))
+        hass.data[EVENTS_VIEW] = True
 
     refresh_disabled_entities_in_registry(hass, device)
 
@@ -132,12 +135,6 @@ def remove_other_entities(hass: HomeAssistant, entry: HikvisionConfigEntry) -> N
             entity_registry.async_remove(entity.entity_id)
 
 
-def get_first_instance_unique_id(hass: HomeAssistant) -> int:
-    """Get entry unique_id for first instance of integration."""
-    entry = [entry for entry in hass.config_entries.async_entries(DOMAIN) if not entry.disabled_by][0]
-    return entry.unique_id
-
-
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
     """Migrate old entry."""
     _LOGGER.debug("Migrating from version %s", config_entry.version)
@@ -179,7 +176,7 @@ def refresh_disabled_entities_in_registry(hass: HomeAssistant, device: Hikvision
     def update_entity(event, ENTITY_ID_FORMAT):
         entity_id = ENTITY_ID_FORMAT.format(event.unique_id)
         entity = entity_registry.async_get(entity_id)
-        if not entity:
+        if not entity or entity.disabled_by is er.RegistryEntryDisabler.USER:
             return
         if entity.disabled != event.disabled:
             disabled_by = er.RegistryEntryDisabler.INTEGRATION if event.disabled else None

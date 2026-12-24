@@ -6,7 +6,9 @@ requests-toolbelt==1.0.0
 pytest
 pytest-asyncio
 pytest-cov>=4.1.0
-pytest-homeassistant-custom-component>=0.13.179
+# The two belong together: Home Assistant 2026.10.4 and the version it asks for
+pytest-homeassistant-custom-component==0.13.375
+habluetooth==7.1.2
 
 #
 async-timeout
