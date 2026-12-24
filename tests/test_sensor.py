@@ -1,7 +1,9 @@
 """Tests for sensor platform."""
 
+from unittest.mock import patch
 import pytest
-from homeassistant.core import HomeAssistant
+from custom_components.hikvision_next import binary_sensor, camera, image, sensor, switch
+from homeassistant.core import HomeAssistant, valid_entity_id
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 import homeassistant.helpers.entity_registry as er
 
@@ -39,6 +41,18 @@ async def test_sensor_value_outside_network(
     ]:
         assert (sensor := hass.states.get(entity_id))
         assert sensor.state == state
+
+
+@pytest.mark.parametrize("init_integration", ["DS-2CD2T86G2-ISU", "DS-7608NXI-I2"], indirect=True)
+@pytest.mark.parametrize("platform", [binary_sensor, camera, image, sensor, switch])
+async def test_entity_ids_are_valid(hass: HomeAssistant, init_integration: MockConfigEntry, platform) -> None:
+    """Test that no entity asks for an ID with capitals or dashes: Home Assistant refuses it from 2027.2 on."""
+
+    entities = []
+    with patch("homeassistant.helpers.entity_platform.async_get_current_platform"):  # image registers a service on it
+        await platform.async_setup_entry(hass, init_integration, lambda new, *_: entities.extend(new))
+    assert entities
+    assert [entity.entity_id for entity in entities if not valid_entity_id(entity.entity_id)] == []
 
 
 @pytest.mark.parametrize("init_integration", ["DS-2CD2146G2-ISU", "DS-7608NXI-I2"], indirect=True)
