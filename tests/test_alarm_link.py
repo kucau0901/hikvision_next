@@ -1,6 +1,9 @@
 """Tests for detection that follows an alarm."""
 
+import asyncio
+from datetime import timedelta
 import logging
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -9,6 +12,8 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.hikvision_next.alarm_link import detection_wanted
 from custom_components.hikvision_next.const import EVENTS_COORDINATOR
@@ -71,6 +76,13 @@ async def set_alarm(hass: HomeAssistant, state: str) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
+async def wait_until(condition) -> None:
+    """Wait for something that happens in the background."""
+    async with asyncio.timeout(2):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
 async def poll(hass: HomeAssistant, entry) -> None:
     """Ask the camera for its state, as happens every two minutes."""
     await entry.runtime_data.coordinators[EVENTS_COORDINATOR].async_refresh()
@@ -96,6 +108,98 @@ async def test_follows_the_alarm(hass: HomeAssistant, init_integration, mock_con
     ]:
         await set_alarm(hass, state)
         assert detection.enabled is expected, state
+
+
+async def test_switch_shows_it_at_once(hass: HomeAssistant, init_integration, mock_config_entry) -> None:
+    """Test that the switch is right after every change, also when they follow each other quickly."""
+    await link(hass, mock_config_entry, "disarmed")
+    for state, expected in (("armed_away", "on"), ("disarmed", "off"), ("armed_night", "on"), ("disarmed", "off")):
+        await set_alarm(hass, state)
+        assert hass.states.get(f"switch.{INTRUSION}").state == expected, state
+
+
+async def test_switch_shows_what_was_done(hass: HomeAssistant, init_integration, mock_config_entry) -> None:
+    """Test that the switch is right too when another detection could not be switched."""
+    detection = await link(hass, mock_config_entry, "disarmed", detections=("gone", INTRUSION))
+    for state, expected in (("armed_away", "on"), ("disarmed", "off")):
+        await set_alarm(hass, state)
+        assert hass.states.get(f"switch.{INTRUSION}").state == expected, state
+    assert detection.writes < 5  # what is left waits for the next poll
+
+
+async def test_disarming_does_not_wait_for_a_poll(hass: HomeAssistant, init_integration, mock_config_entry) -> None:
+    """Test that a camera that answers slowly is still told at once."""
+    detection = await link(hass, mock_config_entry, "disarmed")
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15))  # so that arming polls at once
+    await hass.async_block_till_done(wait_background_tasks=True)
+    coordinator = mock_config_entry.runtime_data.coordinators[EVENTS_COORDINATOR]
+    update = coordinator._async_update_data
+    asked, answers = asyncio.Event(), asyncio.Event()
+
+    async def slow_update():
+        asked.set()
+        await answers.wait()
+        return await update()
+
+    with patch.object(coordinator, "_async_update_data", slow_update):
+        hass.states.async_set(ALARM, "armed_away")
+        await wait_until(asked.is_set)
+        assert detection.enabled is True
+        hass.states.async_set(ALARM, "disarmed")
+        await wait_until(lambda: not detection.enabled)
+        answers.set()
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert detection.enabled is False
+
+
+async def test_a_poll_does_not_bring_back_the_old_state(hass, init_integration, mock_config_entry) -> None:
+    """Test a poll that read the detection before the alarm changed, and ends after."""
+    detection = await link(hass, mock_config_entry, "armed_away")
+    device = mock_config_entry.runtime_data
+    read, end = asyncio.Event(), asyncio.Event()
+
+    async def slow_storage():
+        read.set()
+        await end.wait()
+        return []
+
+    with patch.object(device, "get_storage_devices", slow_storage):  # what a poll asks last
+        poll_now = hass.async_create_task(device.coordinators[EVENTS_COORDINATOR].async_refresh())
+        await wait_until(read.is_set)
+        hass.states.async_set(ALARM, "disarmed")
+        await wait_until(lambda: hass.states.get(f"switch.{INTRUSION}").state == "off")
+        end.set()
+        await poll_now
+        assert detection.enabled is False
+        assert hass.states.get(f"switch.{INTRUSION}").state == "off"
+
+    detection.enabled = True  # by someone else: the next poll tells
+    await poll(hass, mock_config_entry)
+    assert hass.states.get(f"switch.{INTRUSION}").state == "on"
+
+
+async def test_a_poll_tells_what_was_done_by_hand_meanwhile(hass, init_integration, mock_config_entry) -> None:
+    """Test a poll during which the alarm turns a detection on, and someone turns it off again."""
+    detection = await link(hass, mock_config_entry, "disarmed")
+    device = mock_config_entry.runtime_data
+    real = device.get_event_enabled_state
+    asked, go = asyncio.Event(), asyncio.Event()
+
+    async def slow_first(event):
+        if not asked.is_set():
+            asked.set()
+            await go.wait()
+        return await real(event)
+
+    with patch.object(device, "get_event_enabled_state", slow_first):
+        poll_now = hass.async_create_task(device.coordinators[EVENTS_COORDINATOR].async_refresh())
+        await wait_until(asked.is_set)
+        hass.states.async_set(ALARM, "armed_away")
+        await wait_until(lambda: hass.states.get(f"switch.{INTRUSION}").state == "on")
+        detection.enabled = False
+        go.set()
+        await poll_now
+    assert hass.states.get(f"switch.{INTRUSION}").state == "off"
 
 
 async def test_modes_are_configurable(hass: HomeAssistant, init_integration, mock_config_entry) -> None:
@@ -201,7 +305,7 @@ async def test_options_form(hass: HomeAssistant, init_integration, mock_config_e
 
     detection = Detection()
     hass.states.async_set(ALARM, "disarmed")
-    options = {"alarm_entity": ALARM, "alarm_modes": MODES, "alarm_detections": [INTRUSION]}
+    options = {"alarm_entity": ALARM, "alarm_modes": MODES, "alarm_detections": [INTRUSION], "report_detections": False}
     result = await hass.config_entries.options.async_configure(result["flow_id"], user_input=options)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done(wait_background_tasks=True)

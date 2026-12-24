@@ -31,10 +31,23 @@ class EventsCoordinator(DataUpdateCoordinator):
             name=DOMAIN,
             update_interval=SCAN_INTERVAL_EVENTS,
         )
+        self._shown: dict[str, bool] = {}
+
+    def show(self, unique_id: str, state: bool) -> None:
+        """Take over a state that was just read, also from a poll that is running and may have read it before."""
+        _id = ENTITY_ID_FORMAT.format(unique_id)
+        self._shown[_id] = self.data[_id] = state
 
     async def _async_update_data(self):
         """Update data via ISAPI."""
         data = {}
+        self._shown = {}
+
+        if self.device.controls_only and self.device.receives_events and not self.device.is_reporting:
+            try:
+                await self.device.start_reporting()
+            except Exception as ex:  # pylint: disable=broad-except
+                self.device.handle_exception(ex, "Cannot set the notifications host")
 
         # Get camera event status
         for camera in self.device.cameras:
@@ -43,6 +56,7 @@ class EventsCoordinator(DataUpdateCoordinator):
                     continue
                 try:
                     _id = ENTITY_ID_FORMAT.format(event.unique_id)
+                    self._shown.pop(_id, None)
                     data[_id] = await self.device.get_event_enabled_state(event)
                 except Exception as ex:  # pylint: disable=broad-except
                     self.device.handle_exception(ex, f"Cannot fetch state for {event.id}")
@@ -75,7 +89,7 @@ class EventsCoordinator(DataUpdateCoordinator):
         if self.device.auth_token_expired:
             self.device.auth_token_expired = False
 
-        return data
+        return data | self._shown
 
 
 class SecondaryCoordinator(DataUpdateCoordinator):

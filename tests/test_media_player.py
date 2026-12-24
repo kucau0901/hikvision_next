@@ -101,6 +101,100 @@ async def test_stop(hass: HomeAssistant, speaker, init_integration, stream) -> N
     assert hass.states.get(PLAYER).state == "idle"
 
 
+async def test_stop_before_it_is_heard(hass: HomeAssistant, speaker, init_integration, stream) -> None:
+    """Test stopping a sound that takes long to begin: nothing is heard, and the speaker is free."""
+    connecting, closing, answer = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow_connect():
+        connecting.set()
+        await asyncio.sleep(60)
+
+    async def slow_close():
+        closing.set()
+        await answer.wait()
+        stream.closed = True
+
+    stream.connect, stream.close = slow_connect, slow_close
+    async with asyncio.timeout(5):
+        sound = hass.async_create_task(play(hass))
+        await connecting.wait()
+        first = hass.async_create_task(call(hass, "media_stop"))
+        await closing.wait()
+        second = hass.async_create_task(call(hass, "media_stop"))  # which must not disturb the first
+        await asyncio.sleep(0.05)
+        answer.set()
+        await asyncio.gather(sound, first, second)
+    assert stream.sent == b""
+    assert stream.closed
+    assert speaker.close.call_count == 2  # before opening, and at the end
+    assert hass.states.get(PLAYER).state == "idle"
+
+    del stream.connect, stream.close
+    await play(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert stream.sent == b"onetwo"
+
+
+@pytest.mark.parametrize("before", ["starting", "ending"])
+async def test_stop_a_sound_waiting_its_turn(hass: HomeAssistant, speaker, init_integration, stream, before) -> None:
+    """Test that a sound behind another one is not heard either."""
+    reached, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow():
+        reached.set()
+        await answer.wait()
+
+    setattr(stream, "connect" if before == "starting" else "close", slow)
+    async with asyncio.timeout(5):
+        first = hass.async_create_task(play(hass))
+        await reached.wait()
+        second = hass.async_create_task(play(hass))
+        await asyncio.sleep(0.05)
+        stop = hass.async_create_task(call(hass, "media_stop"))
+        await asyncio.sleep(0.05)
+        sent = stream.sent
+        answer.set()
+        await asyncio.gather(first, second, stop)
+    assert speaker.open.call_count == 1  # by the first
+    assert stream.sent == sent
+    assert hass.states.get(PLAYER).state == "idle"
+
+
+@pytest.mark.parametrize("why", ["failed", "stopped"])
+async def test_giving_back_the_speaker_is_let_finish(hass, speaker, init_integration, stream, why) -> None:
+    """Test a start that failed and is then stopped, or that was stopped and whose caller is then cancelled."""
+    connecting, closing, answer = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def connect():
+        connecting.set()
+        if why == "failed":
+            raise AudioStreamError("busy")
+        await asyncio.sleep(60)
+
+    async def slow_close():
+        closing.set()
+        await answer.wait()
+        stream.closed = True
+
+    stream.connect, stream.close = connect, slow_close
+    async with asyncio.timeout(5):
+        sound = asyncio.ensure_future(play(hass))
+        await connecting.wait()
+        stop = None if why == "failed" else hass.async_create_task(call(hass, "media_stop"))
+        await closing.wait()
+        if why == "failed":
+            stop = hass.async_create_task(call(hass, "media_stop"))
+        else:
+            sound.cancel()
+        await asyncio.sleep(0.05)
+        answer.set()
+        with pytest.raises(HomeAssistantError if why == "failed" else asyncio.CancelledError):
+            await sound
+        await stop
+    assert stream.closed
+    assert speaker.close.call_count == 2  # before opening, and at the end
+
+
 async def test_stop_while_a_sound_is_ending(hass: HomeAssistant, speaker, init_integration, stream) -> None:
     """Test that the end is let finish: the channel closed, and the player idle."""
     closing, answer = asyncio.Event(), asyncio.Event()

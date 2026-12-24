@@ -1,0 +1,149 @@
+blueprint:
+  name: Speak To A Person A Camera Detects
+  description: |
+    When a camera detects someone while the alarm is armed, waits a set time so that its own siren can end first, and then speaks through its speaker. Stops at once when the alarm is disarmed.
+
+    Reacts to line crossing, intrusion, region entrance and region exiting, not to motion or PIR.
+
+    The camera must send its detections to Home Assistant. If it was added with "Only add controls", turn on "Report detections to Home Assistant" in its options. For any other camera, its Notifications Host must be Home Assistant.
+
+    A camera that does not say what it saw is taken to have seen a person. Set the detection target to Human in the camera, if it has that setting.
+  domain: automation
+  source_url: https://github.com/kucau0901/hikvision_next/blob/main/blueprints/speak_to_detected_person.yaml
+  homeassistant:
+    min_version: 2026.8.0
+  input:
+    camera:
+      name: Camera
+      description: A camera with a speaker
+      selector:
+        device:
+          filter:
+            - integration: hikvision_next
+          entity:
+            - domain: media_player
+    alarm:
+      name: Alarm
+      selector:
+        entity:
+          filter:
+            - domain: alarm_control_panel
+    modes:
+      name: Speak while
+      description: Also speaks while the alarm is triggered. Never speaks in any other mode, nor while the alarm counts down to be disarmed.
+      default:
+        - armed_away
+        - armed_night
+      selector:
+        select:
+          multiple: true
+          options:
+            - label: Armed away
+              value: armed_away
+            - label: Armed night
+              value: armed_night
+            - label: Armed vacation
+              value: armed_vacation
+            - label: Armed home
+              value: armed_home
+            - label: Armed custom bypass
+              value: armed_custom_bypass
+    tts_engine:
+      name: Voice
+      selector:
+        entity:
+          filter:
+            - domain: tts
+    language:
+      name: Language of the voice
+      description: The code your voice knows it by, for example en-GB. Empty is what the voice normally speaks.
+      default: ""
+      selector:
+        text:
+    message:
+      name: What to say
+      default: Warning. You have been detected and recorded. Leave now.
+      selector:
+        text:
+          multiline: true
+    wait:
+      name: Wait for the siren
+      description: Time from the detection until the camera speaks. Make it longer than the siren of your camera sounds.
+      default: 15
+      selector:
+        number:
+          min: 0
+          max: 120
+          unit_of_measurement: seconds
+    pause:
+      name: Pause
+      description: Time from the start of the message until it can speak again. Make it longer than the message.
+      default: 30
+      selector:
+        number:
+          min: 10
+          max: 600
+          unit_of_measurement: seconds
+# A camera reports the same person again and again: one round at a time
+mode: single
+max_exceeded: silent
+variables:
+  camera: !input camera
+  alarm: !input alarm
+  modes: !input modes
+triggers:
+  - trigger: event
+    event_type: hikvision_next_event
+    event_data:
+      device_id: !input camera
+conditions:
+  - condition: template
+    value_template: >
+      {{ trigger.event.data.event_id in ['linedetection', 'fielddetection', 'regionentrance', 'regionexiting']
+         and trigger.event.data.get('detection_target', 'human') == 'human' }}
+  - alias: The alarm is armed
+    condition: template
+    value_template: "{{ states(alarm) in modes + ['triggered'] }}"
+actions:
+  # Not a delay: who disarms and arms again meanwhile is not to be spoken to
+  - alias: Wait for the siren, unless the alarm is disarmed
+    wait_template: "{{ states(alarm) not in modes + ['triggered', 'pending'] }}"
+    timeout:
+      seconds: !input wait
+  # The detection too: an alarm can be triggered from home. Unknown, after a failed poll, is not off.
+  - alias: The alarm is still armed and the detection not off
+    condition: template
+    value_template: >
+      {{ states(alarm) in modes + ['triggered'] and not is_state(trigger.event.data.switch or '', 'off') }}
+  - parallel:
+      - action: tts.speak
+        target:
+          entity_id: !input tts_engine
+        data:
+          media_player_entity_id: "{{ device_entities(camera) | select('match', 'media_player[.]') | list }}"
+          message: !input message
+          language: !input language
+      # Beside it: the voice can take seconds to make, in which the alarm can be disarmed
+      - sequence:
+          - alias: Pause, unless the alarm is disarmed or the detection turned off
+            wait_template: >
+              {{ states(alarm) not in modes + ['triggered'] or is_state(trigger.event.data.switch or '', 'off') }}
+            timeout:
+              seconds: !input pause
+          - if: "{{ wait.completed }}"
+            then:
+              - action: media_player.media_stop
+                target:
+                  entity_id: "{{ device_entities(camera) | select('match', 'media_player[.]') | list }}"
+  # A voice that took long to make is heard for longer than the pause
+  - wait_template: >
+      {{ states(alarm) not in modes + ['triggered']
+         or not device_entities(camera) | select('is_state', 'playing') | list }}
+    timeout:
+      seconds: 120
+  # Disarmed in the very moment between the check and the voice
+  - if: "{{ states(alarm) not in modes + ['triggered'] }}"
+    then:
+      - action: media_player.media_stop
+        target:
+          entity_id: "{{ device_entities(camera) | select('match', 'media_player[.]') | list }}"

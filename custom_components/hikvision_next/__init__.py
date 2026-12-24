@@ -80,8 +80,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
 
     device.pending_initialization = False
 
-    # All devices send their events to one address: open it once, with the first that has event sensors
-    if not device.controls_only and not hass.data.get(EVENTS_VIEW):
+    # All devices send their events to one address: open it once, with the first that sends any
+    if device.receives_events and not hass.data.get(EVENTS_VIEW):
         hass.http.register_view(EventNotificationsView(hass))
         hass.data[EVENTS_VIEW] = True
 

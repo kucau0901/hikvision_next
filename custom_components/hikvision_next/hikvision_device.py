@@ -2,12 +2,14 @@
 
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.httpx_client import get_async_client
@@ -17,6 +19,7 @@ from .const import (
     ALARM_SERVER_PATH,
     CONF_ALARM_SERVER_HOST,
     CONF_CONTROLS_ONLY,
+    CONF_REPORT_DETECTIONS,
     CONF_SET_ALARM_SERVER,
     DETECTIONS,
     DOMAIN,
@@ -54,9 +57,16 @@ class HikvisionDevice(ISAPIClient):
         self.hass = hass
         self.auth_token_expired = False
         self.controls_only = config.get(CONF_CONTROLS_ONLY, False)
-        # Without the event sensors nothing here listens to the device
-        self.control_alarm_server_host = config[CONF_SET_ALARM_SERVER] and not self.controls_only
+        if self.controls_only:
+            # Without the event sensors nothing here listens to the device, unless asked for
+            self.receives_events = bool(entry and entry.options.get(CONF_REPORT_DETECTIONS))
+            self.control_alarm_server_host = self.receives_events
+        else:
+            self.receives_events = True
+            self.control_alarm_server_host = config[CONF_SET_ALARM_SERVER]
         self.alarm_server_host = config[CONF_ALARM_SERVER_HOST]
+        self.is_reporting = False
+        self._not_reporting_said = False
 
         # init ISAPI client
         host = config[CONF_HOST]
@@ -89,12 +99,40 @@ class HikvisionDevice(ISAPIClient):
         ):
             self.coordinators[SECONDARY_COORDINATOR] = SecondaryCoordinator(self.hass, self)
 
-        if self.control_alarm_server_host and self.capabilities.support_alarm_server:
-            await self.set_alarm_server(self.alarm_server_host, ALARM_SERVER_PATH)
+        if self.control_alarm_server_host:
+            try:
+                if self.controls_only:
+                    await self.start_reporting()
+                elif self.capabilities.support_alarm_server:
+                    await self.set_alarm_server(self.alarm_server_host, ALARM_SERVER_PATH)
+            except httpx.RequestError as ex:
+                raise ConfigEntryNotReady(f"Cannot set the notifications host of {self.host}: {ex!r}") from ex
 
         # first data fetch
         for coordinator in self.coordinators.values():
             await coordinator.async_config_entry_first_refresh()
+
+    async def start_reporting(self) -> None:
+        """Have the device send its events here. Tried again at every poll until it does."""
+        try:
+            await self.set_alarm_server(self.alarm_server_host, ALARM_SERVER_PATH)
+            server = await self.get_alarm_server()
+        except (httpx.HTTPStatusError, ISAPIForbiddenError, ISAPIUnauthorizedError):
+            server = None  # refused: said once below
+        address = urlparse(self.alarm_server_host).hostname
+        self.is_reporting = (
+            server is not None
+            and server.url == ALARM_SERVER_PATH
+            and address in (server.ip_address, server.host_name)
+        )
+        if not self.is_reporting and not self._not_reporting_said:
+            self._not_reporting_said = True
+            _LOGGER.warning(
+                "%s does not report its detections: it did not take %s as its notifications host. Trying again. "
+                "Check that its user may change the settings of the device",
+                self.host,
+                self.alarm_server_host,
+            )
 
     def hass_device_info(self, camera_id: int = 0) -> DeviceInfo:
         """Return Home Assistant entity device information."""
@@ -150,7 +188,7 @@ class HikvisionDevice(ISAPIClient):
 
             if EVENTS.get(event.id):
                 event.unique_id = unique_id
-                # Disable if not set Notify Surveillance Center, which only the event sensors need
+                # Disable if not set Notify Surveillance Center, without which nothing is reported. A switch works.
                 event.disabled = "center" not in event.notifications and not self.controls_only
                 events.append(event)
         return events

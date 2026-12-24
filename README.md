@@ -33,11 +33,13 @@ The Home Assistant integration for Hikvision NVRs and IP cameras. Receives and s
 - PIR
 
 **NOTE**
-Events must be set to alert the surveillance center in Linkage Action for Home Assistant to be notified. Otherwise related binary sensors and switches will appear as disabled entities.
+Events must be set to alert the surveillance center in Linkage Action for Home Assistant to be notified. Otherwise related binary sensors and switches will appear as disabled entities. With `Only add controls` the switches are there and work, but nothing is reported.
 
 ### Cameras that are already in Home Assistant
 
 If a camera is already there through Frigate or another integration, tick `Only add controls` when adding it here. You then get only its detection switches and its speaker: no second camera, snapshot or motion sensor. The camera's Notifications Host is left alone.
+
+To act on what such a camera detects, tick `Report detections to Home Assistant` in its options (the gear next to the device). Its Notifications Host is then set to Home Assistant, and every detection that has `Notify Surveillance Center` ticked in its linkage fires a `hikvision_next_event` with `device_id`, `camera_name`, `event_id` (for example `linedetection`), `switch` (the entity that turns this detection on and off) and, if the camera tells it, `detection_target`. A camera repeats it for as long as it sees someone.
 
 ### Detection that follows an alarm
 
@@ -66,6 +68,14 @@ Creates automation that allows to take snapshots from selected cameras when an e
 Creates an automation that allows to display text overlay on a selected video stream with the state of a selected sensor. Refreshes every 15 minutes.
 
 [<img src="https://my.home-assistant.io/badges/blueprint_import.svg">](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://github.com/maciej-or/hikvision_next/blob/main/blueprints/display_sensor_state_on_hikvision_video.yaml)
+
+#### Speak To A Person A Camera Detects
+
+Creates an automation in which a camera that detects someone speaks through its own speaker, a set time later so that its siren can end first. It speaks only while your alarm is armed in the modes you choose, or goes off with the detection on, and stops at once when you disarm. It reacts to line crossing, intrusion, region entrance and region exiting, not to motion or PIR.
+
+The camera must send its detections to Home Assistant. If it was added with `Only add controls`, tick `Report detections to Home Assistant` in its options. For any other camera, its Notifications Host must be Home Assistant.
+
+[<img src="https://my.home-assistant.io/badges/blueprint_import.svg">](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://github.com/kucau0901/hikvision_next/blob/main/blueprints/speak_to_detected_person.yaml)
 
 ## Preview
 

@@ -20,7 +20,7 @@
           "controls_only": "Only add controls: detection switches and speaker"
         },
         "data_description": {
-          "controls_only": "For a camera that is already in Home Assistant through Frigate or another integration. Adds no camera, snapshot or event sensor, and does not change where the camera sends its notifications."
+          "controls_only": "For a camera that is already in Home Assistant through Frigate or another integration. Adds no camera, snapshot or event sensor, and does not change where the camera sends its notifications, unless you choose so in its options."
         }
       }
     },
@@ -37,16 +37,18 @@
     },
     "step": {
       "init": {
-        "title": "Follow an alarm",
+        "title": "Detection",
         "description": "The device's own detection is turned on when the alarm is armed in a chosen mode, and off in any other mode. While the alarm counts down or is triggered, nothing changes.",
         "data": {
           "alarm_entity": "Alarm",
           "alarm_modes": "Detection is on while",
-          "alarm_detections": "Detections to switch"
+          "alarm_detections": "Detections to switch",
+          "report_detections": "Report detections to Home Assistant"
         },
         "data_description": {
           "alarm_entity": "Leave empty to switch detection by hand only.",
-          "alarm_detections": "A detection that is no longer linked stays as it is at that moment. If the alarm had turned it off, turn it on by hand."
+          "alarm_detections": "A detection that is no longer linked stays as it is at that moment. If the alarm had turned it off, turn it on by hand.",
+          "report_detections": "Fires the event hikvision_next_event when the camera detects something, for your automations. In the camera, Notify Surveillance Center must be ticked in the linkage of each detection. Replaces the notifications host set in the camera with the address of Home Assistant given when the camera was added."
         }
       }
     },

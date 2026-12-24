@@ -36,6 +36,7 @@ from .const import (
     CONF_ALARM_MODES,
     CONF_ALARM_SERVER_HOST,
     CONF_CONTROLS_ONLY,
+    CONF_REPORT_DETECTIONS,
     CONF_SET_ALARM_SERVER,
     DOMAIN,
     EVENTS,
@@ -190,5 +191,7 @@ class HikvisionOptionsFlow(OptionsFlowWithReload):
                 ),
             }
         )
+        if device.controls_only:
+            schema = schema.extend({vol.Required(CONF_REPORT_DETECTIONS, default=False): bool})
         schema = self.add_suggested_values_to_schema(schema, suggested)
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

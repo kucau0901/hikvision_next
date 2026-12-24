@@ -12,9 +12,11 @@ from aiohttp import web
 from requests_toolbelt.multipart import MultipartDecoder
 
 from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.switch import ENTITY_ID_FORMAT as SWITCH_ENTITY_ID_FORMAT
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONTENT_TYPE_TEXT_PLAIN, STATE_ON, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_registry import async_get
 from homeassistant.util import slugify
 
@@ -67,16 +69,18 @@ class EventNotificationsView(HomeAssistantView):
     def get_isapi_device(self, device_ip, alert: AlertInfo) -> HikvisionDevice:
         """Get integration instance for device sending alert."""
         integration_entries = self.hass.config_entries.async_entries(DOMAIN)
+        candidates = [
+            item
+            for item in integration_entries
+            if item.state is ConfigEntryState.LOADED and item.runtime_data.receives_events
+        ]
         instance_identifiers = []
         entry = None
         if len(integration_entries) == 1:
-            entry = integration_entries[0]
+            entry = candidates[0] if candidates else None
         else:
             # Search device by mac_address
-            for item in integration_entries:
-                if item.state is not ConfigEntryState.LOADED or item.runtime_data.controls_only:
-                    continue
-
+            for item in candidates:
                 item_mac_address = item.runtime_data.device_info.mac_address
                 instance_identifiers.append(item_mac_address)
 
@@ -86,10 +90,7 @@ class EventNotificationsView(HomeAssistantView):
 
             # Search device by ip_address
             if not entry:
-                for item in integration_entries:
-                    if item.state is not ConfigEntryState.LOADED or item.runtime_data.controls_only:
-                        continue
-
+                for item in candidates:
                     url = item.runtime_data.host
                     instance_identifiers.append(url)
 
@@ -172,6 +173,10 @@ class EventNotificationsView(HomeAssistantView):
 
         _LOGGER.debug("Alert: %s", alert)
 
+        if self.device.controls_only:
+            self.fire_hass_event(alert)
+            return
+
         serial_no = self.device.device_info.serial_no.lower()
 
         device_id_param = f"_{alert.channel_id}" if alert.channel_id != 0 and alert.event_id != EVENT_IO else ""
@@ -193,10 +198,25 @@ class EventNotificationsView(HomeAssistantView):
     def fire_hass_event(self, alert: AlertInfo):
         """Fire HASS event."""
         camera_name = ""
+        serial_no = self.device.device_info.serial_no
+        events = [event for event in self.device.events_info if event.io_port_id == alert.io_port_id]
         if camera := self.device.get_camera_by_id(alert.channel_id):
             camera_name = camera.name
+            serial_no = camera.serial_no
+            if alert.event_id != EVENT_IO:
+                events = camera.events_info
+        switch = None
+        for event in events:
+            if event.id == alert.event_id:
+                unique_id = SWITCH_ENTITY_ID_FORMAT.format(event.unique_id)
+                switch = async_get(self.hass).async_get_entity_id(Platform.SWITCH, DOMAIN, unique_id)
+        device_entry = dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, serial_no), self.device.entry.entry_id
+        )
 
         message = {
+            "device_id": device_entry.id if device_entry else None,
+            "switch": switch,
             "channel_id": alert.channel_id,
             "io_port_id": alert.io_port_id,
             "camera_name": camera_name,

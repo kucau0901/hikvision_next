@@ -98,7 +98,7 @@ class AlarmLink:
     @callback
     def _device_polled(self) -> None:
         """Try again what failed, for example while the camera was offline."""
-        if self._todo:
+        if self._todo and not self._lock.locked():
             self._schedule()
 
     @callback
@@ -125,9 +125,13 @@ class AlarmLink:
                     self._report(unique_id, wanted, getattr(ex, "message", None) or repr(ex))
 
             # After all are written: one detection can switch off another
+            coordinator = self._device.coordinators[EVENTS_COORDINATOR]
             for unique_id, event in written:
                 try:
-                    done = await self._device.get_event_enabled_state(event) == wanted
+                    state = await self._device.get_event_enabled_state(event)
+                    # Shown at once: a poll takes seconds, in which a switch would be on after disarming
+                    coordinator.show(unique_id, state)
+                    done = state == wanted
                     reason = "the device did not do it"
                 except Exception as ex:  # pylint: disable=broad-except
                     done, reason = False, getattr(ex, "message", None) or repr(ex)
@@ -137,8 +141,11 @@ class AlarmLink:
                 else:
                     self._report(unique_id, wanted, reason)
 
-            if not todo:  # a refresh calls _device_polled, so what is left waits for the next poll
-                await self._device.coordinators[EVENTS_COORDINATOR].async_request_refresh()
+            coordinator.async_update_listeners()
+
+        # Not under the lock: the next change of the alarm must not wait for a poll
+        if not todo:  # a refresh calls _device_polled, so what is left waits for the next poll
+            await coordinator.async_request_refresh()
 
     def _report(self, unique_id: str, wanted: bool, reason: str) -> None:
         """Log a failure, once as a warning."""

@@ -13,6 +13,7 @@ CONF_SET_ALARM_SERVER: Final = "set_alarm_server"
 CONF_ALARM_SERVER_HOST: Final = "alarm_server"
 ALARM_SERVER_PATH = "/api/hikvision"
 CONF_CONTROLS_ONLY: Final = "controls_only"
+CONF_REPORT_DETECTIONS: Final = "report_detections"
 
 CONF_ALARM_ENTITY: Final = "alarm_entity"
 CONF_ALARM_MODES: Final = "alarm_modes"

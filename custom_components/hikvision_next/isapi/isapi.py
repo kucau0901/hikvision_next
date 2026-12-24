@@ -767,8 +767,11 @@ class ISAPIClient:
         # <EventNotificationAlert version="2.0"
         mac = alert.get("macAddress")
 
-        detection_target = deep_get(alert, "DetectionRegionList.DetectionRegionEntry.detectionTarget")
-        region_id = int(deep_get(alert, "DetectionRegionList.DetectionRegionEntry.regionID", 0))
+        region = deep_get(alert, "DetectionRegionList.DetectionRegionEntry") or {}
+        if isinstance(region, list):  # seen in several regions: a person counts first
+            region = next((item for item in region if item.get("detectionTarget") == "human"), region[0])
+        detection_target = region.get("detectionTarget")
+        region_id = int(region.get("regionID", 0))
 
         if not EVENTS[event_id]:
             raise ValueError(f"Unsupported event {event_id}")
