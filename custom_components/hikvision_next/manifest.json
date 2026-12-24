@@ -1,10 +1,10 @@
 {
   "domain": "hikvision_next",
   "name": "Hikvision NVR / IP Camera",
-  "after_dependencies": ["http", "network"],
+  "after_dependencies": ["alarm_control_panel", "http", "media_source", "network"],
   "codeowners": ["@maciej-or"],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": ["ffmpeg"],
   "documentation": "https://github.com/maciej-or/hikvision_next",
   "integration_type": "device",
   "iot_class": "local_polling",
@@ -13,5 +13,5 @@
     "xmltodict==0.13.0",
     "requests-toolbelt==1.0.0"
   ],
-  "version": "1.1.1"
+  "version": "1.2.0"
 }

@@ -4,7 +4,13 @@ import json
 import pytest
 import respx
 import xmltodict
-from custom_components.hikvision_next.const import DOMAIN, CONF_SET_ALARM_SERVER, CONF_ALARM_SERVER_HOST, RTSP_PORT_FORCED
+from custom_components.hikvision_next.const import (
+    CONF_ALARM_SERVER_HOST,
+    CONF_CONTROLS_ONLY,
+    CONF_SET_ALARM_SERVER,
+    DOMAIN,
+    RTSP_PORT_FORCED,
+)
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.hikvision_next.isapi import ISAPIClient
@@ -18,7 +24,14 @@ TEST_CLIENT = {
     CONF_PASSWORD: "***"
 }
 
-TEST_CONFIG = {**TEST_CLIENT, CONF_VERIFY_SSL: True, CONF_SET_ALARM_SERVER: False, CONF_ALARM_SERVER_HOST: ""}
+TEST_CONFIG = {
+    **TEST_CLIENT,
+    CONF_VERIFY_SSL: True,
+    CONF_CONTROLS_ONLY: False,
+    CONF_SET_ALARM_SERVER: False,
+    CONF_ALARM_SERVER_HOST: "",
+}
+TEST_CONFIG_CONTROLS_ONLY = {**TEST_CONFIG, CONF_CONTROLS_ONLY: True}
 TEST_CONFIG_WITH_ALARM_SERVER = {
     **TEST_CLIENT,
     CONF_VERIFY_SSL: True,
@@ -172,3 +185,17 @@ async def init_multi_device_integration(respx_mock, request, mock_isapi, hass: H
         config_entries.append(config_entry)
 
     return config_entries
+
+
+@pytest.fixture
+def speaker(respx_mock):
+    """Give the device a speaker. Has to come before init_integration."""
+    url = f"{TEST_HOST}/ISAPI/System/TwoWayAudio/channels"
+    channel = "<TwoWayAudioChannel><id>1</id><enabled>false</enabled><audioCompressionType>G.722.1</audioCompressionType></TwoWayAudioChannel>"
+    respx.get(url).respond(text=f"<TwoWayAudioChannelList>{channel}</TwoWayAudioChannelList>")
+    respx.get(f"{url}/1").respond(text=channel)
+    return {
+        "codec": respx.put(f"{url}/1").respond(text="<ResponseStatus/>"),
+        "open": respx.put(f"{url}/1/open").respond(text="<ResponseStatus/>"),
+        "close": respx.put(f"{url}/1/close").respond(text="<ResponseStatus/>"),
+    }

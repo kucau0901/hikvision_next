@@ -13,3 +13,5 @@ async-timeout
 httpx
 respx
 aiohttp_cors
+ha-ffmpeg
+mutagen

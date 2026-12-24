@@ -18,7 +18,8 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
+from .alarm_link import AlarmLink
+from .const import CONF_ALARM_ENTITY, DOMAIN
 from .hikvision_device import HikvisionDevice
 from .isapi import ISAPIUnauthorizedError
 from .notifications import EventNotificationsView
@@ -32,7 +33,11 @@ PLATFORMS = [
     Platform.SENSOR,
     Platform.SWITCH,
     Platform.IMAGE,
+    Platform.MEDIA_PLAYER,
 ]
+
+# For a camera that Frigate or another integration already brings to Home Assistant
+CONTROL_PLATFORMS = [Platform.MEDIA_PLAYER, Platform.SWITCH]
 
 type HikvisionConfigEntry = ConfigEntry[HikvisionDevice]
 
@@ -53,7 +58,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
         await device.get_hardware_info()
         device_info = device.hass_device_info()
         device_registry = dr.async_get(hass)
-        device_registry.async_get_or_create(config_entry_id=entry.entry_id, **device_info)
+        device_entry = device_registry.async_get_or_create(config_entry_id=entry.entry_id, **device_info)
+        device.root_device_id = device_entry.id
     except ISAPIUnauthorizedError as ex:
         raise ConfigEntryAuthFailed from ex
     except Exception as ex:  # pylint: disable=broad-except
@@ -65,7 +71,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
 
     await device.init_coordinators()
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if device.controls_only:
+        remove_other_entities(hass, entry)
+
+    await hass.config_entries.async_forward_entry_setups(entry, get_platforms(device))
 
     device.pending_initialization = False
 
@@ -74,6 +83,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
         hass.http.register_view(EventNotificationsView(hass))
 
     refresh_disabled_entities_in_registry(hass, device)
+
+    if entry.options.get(CONF_ALARM_ENTITY):
+        AlarmLink(hass, entry, device).start()
 
     return True
 
@@ -94,7 +106,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -
     # Unload a config entry
     unload_ok = all(
         await asyncio.gather(
-            *[hass.config_entries.async_forward_entry_unload(entry, platform) for platform in PLATFORMS]
+            *[hass.config_entries.async_forward_entry_unload(entry, platform) for platform in get_platforms(entry.runtime_data)]
         )
     )
 
@@ -105,6 +117,19 @@ async def async_unload_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -
             await device.set_alarm_server("http://0.0.0.0:80", "/")
 
     return unload_ok
+
+
+def get_platforms(device: HikvisionDevice) -> list[Platform]:
+    """Get the platforms a device was set up with."""
+    return CONTROL_PLATFORMS if device.controls_only else PLATFORMS
+
+
+def remove_other_entities(hass: HomeAssistant, entry: HikvisionConfigEntry) -> None:
+    """Remove what was added before the entry was changed to controls only."""
+    entity_registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
+        if entity.domain not in CONTROL_PLATFORMS:
+            entity_registry.async_remove(entity.entity_id)
 
 
 def get_first_instance_unique_id(hass: HomeAssistant) -> int:
@@ -121,14 +146,8 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
     if config_entry.version == 1:
         unique_id = config_entry.unique_id
         if isinstance(unique_id, list) and len(unique_id) == 1 and isinstance(unique_id[0], list):
-            new_unique_id = unique_id[0][1]
-            hass.config_entries.async_update_entry(
-                config_entry,
-                data={**config_entry.data},
-                unique_id=new_unique_id,
-            )
-
-        config_entry.version = 2
+            unique_id = unique_id[0][1]
+        hass.config_entries.async_update_entry(config_entry, unique_id=unique_id, version=2)
 
     # 2 -> 3: Delete previous alaram server sensor entities
     if config_entry.version == 2:

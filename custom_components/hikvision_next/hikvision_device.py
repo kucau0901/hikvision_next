@@ -9,14 +9,16 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.util import slugify
 
 from .const import (
     ALARM_SERVER_PATH,
     CONF_ALARM_SERVER_HOST,
+    CONF_CONTROLS_ONLY,
     CONF_SET_ALARM_SERVER,
+    DETECTIONS,
     DOMAIN,
     EVENTS,
     EVENTS_COORDINATOR,
@@ -51,7 +53,9 @@ class HikvisionDevice(ISAPIClient):
         self.entry = entry
         self.hass = hass
         self.auth_token_expired = False
-        self.control_alarm_server_host = config[CONF_SET_ALARM_SERVER]
+        self.controls_only = config.get(CONF_CONTROLS_ONLY, False)
+        # Without the event sensors nothing here listens to the device
+        self.control_alarm_server_host = config[CONF_SET_ALARM_SERVER] and not self.controls_only
         self.alarm_server_host = config[CONF_ALARM_SERVER_HOST]
 
         # init ISAPI client
@@ -64,6 +68,7 @@ class HikvisionDevice(ISAPIClient):
         super().__init__(host, username, password, verify_ssl, rtsp_port_forced, session)
 
         self.events_info: list[EventInfo] = []
+        self.root_device_id: str | None = None
 
     async def init_coordinators(self):
         """Initialize coordinators."""
@@ -79,7 +84,7 @@ class HikvisionDevice(ISAPIClient):
         if (
             self.capabilities.support_holiday_mode
             or self.capabilities.support_alarm_server
-            or self.capabilities.storage
+            or self.storage
         ):
             self.coordinators[SECONDARY_COORDINATOR] = SecondaryCoordinator(self.hass, self)
 
@@ -105,13 +110,19 @@ class HikvisionDevice(ISAPIClient):
             camera_info = self.get_camera_by_id(camera_id)
             is_ip_camera = isinstance(camera_info, IPCamera)
 
+            # Show the camera under its NVR. An NVR may give a camera its own serial number,
+            # and a device cannot be under itself.
+            parent = {}
+            if self.device_info.is_nvr and self.root_device_id and camera_info.serial_no != self.device_info.serial_no:
+                parent["via_device_id"] = self.root_device_id
+
             return DeviceInfo(
                 manufacturer=self.device_info.manufacturer,
                 identifiers={(DOMAIN, camera_info.serial_no)},
                 model=camera_info.model,
                 name=camera_info.name,
                 sw_version=camera_info.firmware if is_ip_camera else "Unknown",
-                via_device=(DOMAIN, self.device_info.serial_no) if self.device_info.is_nvr else None,
+                **parent,
             )
 
     def get_device_event_capabilities(
@@ -141,6 +152,15 @@ class HikvisionDevice(ISAPIClient):
                 event.disabled = "center" not in event.notifications  # Disable if not set Notify Surveillance Center
                 events.append(event)
         return events
+
+    def get_detections(self) -> dict[str, tuple[int, EventInfo]]:
+        """Get detections an alarm can switch, with the id of their camera, by unique id."""
+        return {
+            event.unique_id: (camera.id, event)
+            for camera in self.cameras
+            for event in camera.events_info
+            if event.id in DETECTIONS
+        }
 
     def handle_exception(self, ex: Exception, details: str = ""):
         """Handle common exceptions."""

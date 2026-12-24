@@ -9,6 +9,8 @@ The Home Assistant integration for Hikvision NVRs and IP cameras. Receives and s
 - Camera entities for main and sub streams
 - Real-time Acusense events notifications through binary sensors and HA events (hikvision_next_event)
 - Switches for Acusense events detection
+- Detection that follows an alarm: on only while it is armed in the modes you choose
+- Media player for the speaker of a camera
 - Switches for NVR Outputs and PIR sensor
 - Holiday mode switch (allows to switch continuous recording with appropriate NVR setup)
 - Image entities for the latest snapshots
@@ -32,6 +34,23 @@ The Home Assistant integration for Hikvision NVRs and IP cameras. Receives and s
 
 **NOTE**
 Events must be set to alert the surveillance center in Linkage Action for Home Assistant to be notified. Otherwise related binary sensors and switches will appear as disabled entities.
+
+### Cameras that are already in Home Assistant
+
+If a camera is already there through Frigate or another integration, tick `Only add controls` when adding it here. You then get only its detection switches and its speaker: no second camera, snapshot or motion sensor. The camera's Notifications Host is left alone.
+
+### Detection that follows an alarm
+
+On the integration's page press the gear next to the device, and choose an alarm (Alarmo or any other `alarm_control_panel`), the modes in which detection is on, and the detections to switch. In every other mode they are turned off. While the alarm is counting down or has been triggered nothing changes. If the camera cannot be reached, it is tried again every two minutes.
+
+### Speaker
+
+A camera with two-way audio gets a media player that plays media, text-to-speech and web radio. Good to know:
+
+- sound is telephone quality (G.711, 8 kHz), which is what these cameras take
+- the first time something is played, the two-way audio codec of the camera is changed to G.711ulaw if it was not G.711
+- the volume starts at 50%, is applied from the next sound on, and is remembered over a restart
+- add the camera itself, not only its NVR: an NVR does not pass sound on to its cameras
 
 ### Blueprints
 

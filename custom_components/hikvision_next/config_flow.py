@@ -13,15 +13,33 @@ from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
     ConfigFlow,
+    ConfigEntryState,
     ConfigFlowResult,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
+from homeassistant.core import callback
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from . import HikvisionConfigEntry
+from .alarm_link import ALARM_MODES
 from .const import (
+    CONF_ALARM_DETECTIONS,
+    CONF_ALARM_ENTITY,
+    CONF_ALARM_MODES,
     CONF_ALARM_SERVER_HOST,
+    CONF_CONTROLS_ONLY,
     CONF_SET_ALARM_SERVER,
     DOMAIN,
+    EVENTS,
+    EVENTS_COORDINATOR,
     RTSP_PORT_FORCED,
 )
 from .hikvision_device import HikvisionDevice
@@ -36,6 +54,12 @@ class HikvisionConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 3
     _entry: HikvisionConfigEntry
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: HikvisionConfigEntry) -> HikvisionOptionsFlow:
+        """Get the options flow."""
+        return HikvisionOptionsFlow()
+
     async def get_schema(self, user_input: dict[str, Any]):
         """Get schema with suggested values."""
         schema = vol.Schema(
@@ -44,6 +68,7 @@ class HikvisionConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_VERIFY_SSL, default=True): bool,
                 vol.Required(CONF_USERNAME): str,
                 vol.Required(CONF_PASSWORD): str,
+                vol.Required(CONF_CONTROLS_ONLY, default=False): bool,
                 vol.Required(CONF_SET_ALARM_SERVER, default=True): bool,
                 vol.Required(CONF_ALARM_SERVER_HOST): str,
                 vol.Optional(RTSP_PORT_FORCED): vol.And(int, vol.Range(min=1)),
@@ -114,3 +139,49 @@ class HikvisionConfigFlow(ConfigFlow, domain=DOMAIN):
         """Perform reauth upon an authorization error."""
         self._entry = self._get_reauth_entry()
         return await self.async_step_user()
+
+
+class HikvisionOptionsFlow(OptionsFlowWithReload):
+    """Choose when the device's own detection is on."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Link detections to an alarm."""
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="not_loaded")
+
+        device = self.config_entry.runtime_data
+        detections = device.get_detections()
+        labels = []
+        for unique_id, (camera_id, event) in detections.items():
+            label = EVENTS[event.id]["label"]
+            if device.device_info.is_nvr:
+                label = f"{device.get_camera_by_id(camera_id).name}: {label}"
+            labels.append(SelectOptionDict(value=unique_id, label=label))
+
+        # Suggest what the device watches for now
+        enabled = device.coordinators[EVENTS_COORDINATOR].data
+        suggested = {
+            CONF_ALARM_MODES: ALARM_MODES[:2],
+            CONF_ALARM_DETECTIONS: [unique_id for unique_id in detections if enabled.get(f"switch.{unique_id}")],
+            **self.config_entry.options,
+        }
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_ALARM_ENTITY): EntitySelector(EntitySelectorConfig(domain="alarm_control_panel")),
+                vol.Required(CONF_ALARM_MODES): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[str(mode) for mode in ALARM_MODES],
+                        multiple=True,
+                        mode=SelectSelectorMode.LIST,
+                        translation_key=CONF_ALARM_MODES,
+                    )
+                ),
+                vol.Required(CONF_ALARM_DETECTIONS): SelectSelector(
+                    SelectSelectorConfig(options=labels, multiple=True, mode=SelectSelectorMode.LIST)
+                ),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=self.add_suggested_values_to_schema(schema, suggested))

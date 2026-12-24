@@ -8,6 +8,7 @@ from http import HTTPStatus
 import ipaddress
 import json
 import logging
+import ssl
 from typing import Any, AsyncIterator
 from urllib.parse import quote, urljoin, urlparse
 
@@ -15,6 +16,7 @@ import httpx
 from httpx import HTTPStatusError
 import xmltodict
 
+from .audio_stream import SILENCE, AudioStream
 from .const import (
     CONNECTION_TYPE_DIRECT,
     CONNECTION_TYPE_PROXIED,
@@ -80,6 +82,7 @@ class ISAPIClient:
         self.supported_events: list[EventInfo] = []
         self.storage: list[StorageInfo] = []
         self.protocols = ProtocolsInfo()
+        self.audio_channels: list[str] = []
         self.pending_initialization = False
 
     async def get_device_info(self):
@@ -127,6 +130,11 @@ class ISAPIClient:
 
         with suppress(Exception):
             self.storage = await self.get_storage_devices()
+
+        # A recorder lists its own sockets here, not the speakers of its cameras
+        if not self.device_info.is_nvr:
+            with suppress(Exception):
+                self.audio_channels = await self.get_audio_channels()
 
     async def get_cameras(self):
         """Get camera objects for all connected cameras."""
@@ -529,6 +537,41 @@ class ISAPIClient:
             await self.request(PUT, event.url, present="xml", data=xml)
         else:
             raise ISAPISetEventStateMutexError(event, mutex_issues)
+
+    async def get_audio_channels(self) -> list[str]:
+        """Get ids of the two-way audio channels, which play sound on the device."""
+        data = await self.request(GET, "System/TwoWayAudio/channels")
+        channels = deep_get(data, "TwoWayAudioChannelList.TwoWayAudioChannel", [])
+        return [str(channel["id"]) for channel in channels if channel.get("id")]
+
+    async def prepare_audio_channel(self, channel_id: str) -> str:
+        """Make sure the channel takes G.711 audio, and return which kind."""
+        url = f"System/TwoWayAudio/channels/{channel_id}"
+        data = await self.request(GET, url)
+        channel = data["TwoWayAudioChannel"]
+        codec = channel.get("audioCompressionType")
+        if codec not in SILENCE:
+            _LOGGER.info("Changing two-way audio of %s from %s to G.711ulaw", self.host, codec)
+            codec = channel["audioCompressionType"] = "G.711ulaw"
+            # These belong to the previous codec
+            channel.pop("audioBitRate", None)
+            channel.pop("audioSamplingRate", None)
+            await self.request(PUT, url, present="xml", data=xmltodict.unparse(data))
+        return codec
+
+    async def open_audio_channel(self, channel_id: str) -> None:
+        """Take the channel. One that was not closed properly refuses to open, so close it first."""
+        with suppress(HTTPStatusError, ISAPIForbiddenError):
+            await self.close_audio_channel(channel_id)
+        await self.request(PUT, f"System/TwoWayAudio/channels/{channel_id}/open", present="xml")
+
+    async def close_audio_channel(self, channel_id: str) -> None:
+        """Release the channel."""
+        await self.request(PUT, f"System/TwoWayAudio/channels/{channel_id}/close", present="xml")
+
+    def get_audio_stream(self, channel_id: str, ssl_context: ssl.SSLContext | None = None) -> AudioStream:
+        """Get the connection that carries audio to an open channel."""
+        return AudioStream(self.host, channel_id, self.username, self.password, ssl_context)
 
     async def get_io_port_status(self, port_type: str, port_no: int) -> str:
         """Get status of physical ports."""

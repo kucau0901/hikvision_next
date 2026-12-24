@@ -12,6 +12,11 @@ RTSP_PORT_FORCED: Final = "rtsp_port_forced"
 CONF_SET_ALARM_SERVER: Final = "set_alarm_server"
 CONF_ALARM_SERVER_HOST: Final = "alarm_server"
 ALARM_SERVER_PATH = "/api/hikvision"
+CONF_CONTROLS_ONLY: Final = "controls_only"
+
+CONF_ALARM_ENTITY: Final = "alarm_entity"
+CONF_ALARM_MODES: Final = "alarm_modes"
+CONF_ALARM_DETECTIONS: Final = "alarm_detections"
 
 EVENTS_COORDINATOR: Final = "events"
 SECONDARY_COORDINATOR: Final = "secondary"
@@ -66,3 +71,6 @@ EVENTS = {
         "device_class": BinarySensorDeviceClass.MOTION,
     },
 }
+
+# Detections that look for people or movement, which an alarm can switch
+DETECTIONS: Final = ("fielddetection", "linedetection", "regionentrance", "regionexiting", "motiondetection", "pir")

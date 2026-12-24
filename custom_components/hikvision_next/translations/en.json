@@ -15,7 +15,11 @@
           "verify_ssl": "Verify SSL certificate (uncheck for self-signed certificate)",
           "rtsp_port_forced": "Force RTSP port (Optional)",
           "set_alarm_server": "Set notifications host using following address:",
-          "alarm_server": "Home Assistant address accessible by Hikvison device"
+          "alarm_server": "Home Assistant address accessible by Hikvison device",
+          "controls_only": "Only add controls: detection switches and speaker"
+        },
+        "data_description": {
+          "controls_only": "For a camera that is already in Home Assistant through Frigate or another integration. Adds no camera, snapshot or event sensor, and does not change where the camera sends its notifications."
         }
       }
     },
@@ -24,6 +28,36 @@
       "invalid_auth": "Invalid authentication",
       "insufficient_permission": "Access forbidden, check user permissions",
       "unknown": "Unexpected error"
+    }
+  },
+  "options": {
+    "abort": {
+      "not_loaded": "The device must be connected first"
+    },
+    "step": {
+      "init": {
+        "title": "Follow an alarm",
+        "description": "The device's own detection is turned on when the alarm is armed in a chosen mode, and off in any other mode. While the alarm counts down or is triggered, nothing changes.",
+        "data": {
+          "alarm_entity": "Alarm",
+          "alarm_modes": "Detection is on while",
+          "alarm_detections": "Detections to switch"
+        },
+        "data_description": {
+          "alarm_entity": "Leave empty to switch detection by hand only."
+        }
+      }
+    }
+  },
+  "selector": {
+    "alarm_modes": {
+      "options": {
+        "armed_away": "Armed away",
+        "armed_night": "Armed night",
+        "armed_home": "Armed home",
+        "armed_vacation": "Armed vacation",
+        "armed_custom_bypass": "Armed custom bypass"
+      }
     }
   },
   "entity": {
@@ -122,6 +156,11 @@
     "image": {
       "snapshot": {
         "name": "{camera} Snapshot"
+      }
+    },
+    "media_player": {
+      "speaker": {
+        "name": "Speaker"
       }
     }
   }
